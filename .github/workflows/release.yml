@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+# One job per platform builds (osx_amd64 cross-compiled on the arm64
+# macos-latest runner), stamps the DuckDB metadata footer, and uploads the
+# .duckdb_extension straight to the GitHub Release via
+# softprops/action-gh-release. No upload-artifact / download-artifact round
+# trip, so the shared artifact-storage pool is never touched (same pattern as
+# the entia release workflow).
+jobs:
+  release:
+    name: Release ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux_amd64
+          - os: macos-latest
+            platform: osx_arm64
+          - os: macos-latest
+            platform: osx_amd64
+          - os: windows-latest
+            platform: windows_amd64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # osx_amd64 cross-builds need the x86_64 std; on other platforms
+          # this is a no-op (host target is installed anyway).
+          targets: ${{ matrix.platform == 'osx_amd64' && 'x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Install build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install make -y
+
+      - name: Configure (venv, platform, version)
+        shell: bash
+        run: make configure DUCKDB_PLATFORM=${{ matrix.platform }}
+
+      - name: Build + stamp metadata
+        shell: bash
+        run: make release DUCKDB_PLATFORM=${{ matrix.platform }}
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/release/tiktoken.duckdb_extension dist/tiktoken-${{ matrix.platform }}.duckdb_extension
+          ls -la dist/
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.duckdb_extension
+          fail_on_unmatched_files: true
+          generate_release_notes: false
